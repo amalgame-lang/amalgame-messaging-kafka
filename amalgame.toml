@@ -1,0 +1,87 @@
+# Package manifest — amalgame-messaging-kafka
+#
+# Apache Kafka client for Amalgame — dynamic-linked to librdkafka,
+# the de-facto C client (used by Java's confluent-kafka-java,
+# Python's confluent-kafka, Go's confluent-kafka-go, Rust's
+# rdkafka, …). Works against any Kafka-protocol-compatible broker:
+# Apache Kafka, Confluent Platform, Redpanda, Aiven Kafka, etc.
+#
+# Pattern: same dynamic-link manifest as postgresql / mysql /
+# mongodb. librdkafka is too large (~80k LoC) and tracks the Kafka
+# wire protocol too closely to make vendoring worthwhile.
+#
+# Surface (v1):
+#   Producer side:
+#     ProducerNew(brokers)                          KAFKA_PRODUCER handle
+#     ProducerClose / ProducerLastError              lifecycle + diag
+#     Send(topic, key, value, partition)             produce one record
+#                                                    (partition=-1 → auto-hash)
+#     Flush(timeout_ms)                              wait for in-flight to drain
+#
+#   Consumer side:
+#     ConsumerNew(brokers, groupId)                  KAFKA_CONSUMER handle
+#     ConsumerClose / ConsumerLastError              lifecycle + diag
+#     Subscribe(topic)                               single-topic for v1
+#     Poll(timeout_ms)                               → true if msg received
+#     LastTopic / LastKey / LastValue                 + LastPartition / LastOffset
+#     CommitSync                                     commit last polled offset
+#
+# Out of scope (v2):
+#   - Multi-topic Subscribe in one call
+#   - Async commit (CommitAsync)
+#   - Manual partition assignment (vs auto-balanced)
+#   - Transactions (init_transactions / begin / commit / abort)
+#   - Exactly-once semantics (transactional producer)
+#   - Admin API (CreateTopics / DeleteTopics / ListConsumerGroups)
+#   - Headers (record headers, Kafka 0.11+)
+#   - Idempotent producer (already enabled by default in librdkafka)
+#   - Schema Registry integration (Confluent-specific)
+#
+# Installation:
+#
+#   amc package add kafka                                          # via index
+#   amc package add github.com/amalgame-lang/amalgame-messaging-kafka@v0.1.0
+
+[package]
+name              = "amalgame-messaging-kafka"
+version           = "0.1.0"
+license           = "Apache-2.0"
+description       = "Apache Kafka client for Amalgame — dynamic-linked to librdkafka. Producer + Consumer + groups. Works against any Kafka-protocol broker (Apache Kafka, Confluent, Redpanda)."
+authors           = ["Bastien Mouget"]
+required-amalgame = ">=0.8.19"
+schema-version    = 1
+
+[stdlib]
+class     = "Kafka"
+header    = "runtime/Amalgame_Messaging_Kafka.h"
+namespace = "Amalgame.Messaging.Kafka"
+
+# No vendored sources — librdkafka is provided by the system.
+# Header at <librdkafka/rdkafka.h> on every distro (Debian /
+# Fedora / Arch / brew / MSYS2 all use the same layout).
+
+# Link against the system librdkafka.
+libs       = ["rdkafka"]
+
+[stdlib.functions]
+# Producer
+ProducerNew         = { returns = "AmalgameKafkaProducer*" }
+ProducerClose       = { returns = "void" }
+ProducerLastError   = { returns = "code_string" }
+Send                = { returns = "code_bool" }
+Flush               = { returns = "code_bool" }
+
+# Consumer
+ConsumerNew         = { returns = "AmalgameKafkaConsumer*" }
+ConsumerClose       = { returns = "void" }
+ConsumerLastError   = { returns = "code_string" }
+Subscribe           = { returns = "code_bool" }
+Poll                = { returns = "code_bool" }
+LastTopic           = { returns = "code_string" }
+LastKey             = { returns = "code_string" }
+LastValue           = { returns = "code_string" }
+LastPartition       = { returns = "i64" }
+LastOffset          = { returns = "i64" }
+CommitSync          = { returns = "code_bool" }
+
+[dependencies]

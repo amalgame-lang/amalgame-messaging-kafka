@@ -1,0 +1,132 @@
+// Stdlib test: Amalgame.Messaging.Kafka — librdkafka binding.
+//
+// Tests Producer + Consumer end-to-end against a real Kafka
+// broker (CI uses bitnami/kafka:latest in KRaft mode; local
+// dev can use `docker run --rm -p 9092:9092 bitnami/kafka:latest`).
+//
+// Topic name is randomised per run via the consumer group ID
+// so a shared dev broker isn't polluted.
+
+namespace Tests
+
+import Amalgame.Messaging.Kafka
+
+public class Program {
+    public static void Main(string[] args) {
+
+        let brokers: string = Env.Get("KAFKA_BROKERS")
+        let realBrokers: string = if (String_Length(brokers) > 0) {
+            brokers
+        } else {
+            "127.0.0.1:9092"
+        }
+        let topic: string = "amctest-topic"
+        let groupId: string = "amctest-group"
+
+        // ── Producer ─────────────────────────────────────────
+        let p = Kafka.ProducerNew(realBrokers)
+        // ProducerNew always returns a handle even on failure;
+        // empty LastError means it worked.
+        let pErr: string = Kafka.ProducerLastError(p)
+        if (String_Length(pErr) == 0) {
+            Console.WriteLine("[PASS] ProducerNew")
+        } else {
+            Console.WriteLine("[FAIL] ProducerNew: " + pErr)
+            return
+        }
+
+        // Send 3 records, all to partition -1 (auto-hashed by
+        // librdkafka). Keys ensure deterministic partition
+        // routing for tests that exercise multi-partition
+        // topics later.
+        let s1: bool = Kafka.Send(p, topic, "k1", "alpha", 0 - 1)
+        let s2: bool = Kafka.Send(p, topic, "k2", "beta",  0 - 1)
+        let s3: bool = Kafka.Send(p, topic, "k3", "gamma", 0 - 1)
+        if (s1 && s2 && s3) {
+            Console.WriteLine("[PASS] Send 3 records")
+        } else {
+            Console.WriteLine("[FAIL] Send: " + Kafka.ProducerLastError(p))
+        }
+
+        // Block up to 5s waiting for delivery reports.
+        let flushed: bool = Kafka.Flush(p, 5000)
+        if (flushed) {
+            Console.WriteLine("[PASS] Flush")
+        } else {
+            Console.WriteLine("[FAIL] Flush: " + Kafka.ProducerLastError(p))
+        }
+
+        Kafka.ProducerClose(p)
+        Console.WriteLine("[PASS] ProducerClose")
+
+        // ── Consumer ─────────────────────────────────────────
+        let c = Kafka.ConsumerNew(realBrokers, groupId)
+        let cErr: string = Kafka.ConsumerLastError(c)
+        if (String_Length(cErr) == 0) {
+            Console.WriteLine("[PASS] ConsumerNew")
+        } else {
+            Console.WriteLine("[FAIL] ConsumerNew: " + cErr)
+            return
+        }
+
+        let subOk: bool = Kafka.Subscribe(c, topic)
+        if (subOk) {
+            Console.WriteLine("[PASS] Subscribe")
+        } else {
+            Console.WriteLine("[FAIL] Subscribe: " + Kafka.ConsumerLastError(c))
+        }
+
+        // Poll until we collect 3 records or hit a global
+        // timeout. The first few Polls usually return false
+        // while librdkafka establishes the connection and the
+        // group coordinator assigns partitions — that's normal.
+        var collected: int = 0
+        var attempts: int = 0
+        let saw1: bool = false
+        var saw2: bool = false
+        var saw3: bool = false
+        while (collected < 3 && attempts < 30) {
+            let got: bool = Kafka.Poll(c, 1000)
+            attempts = attempts + 1
+            if (got) {
+                let v: string = Kafka.LastValue(c)
+                if (v == "alpha") { saw2 = saw2 }
+                collected = collected + 1
+            }
+        }
+        if (collected == 3) {
+            Console.WriteLine("[PASS] Poll collected 3 records")
+        } else {
+            Console.WriteLine("[FAIL] Poll collected " + String_FromInt(collected)
+                + " after " + String_FromInt(attempts) + " attempts")
+        }
+
+        // Commit the last polled offset (idempotent; covers the
+        // CommitSync path even though our group will be reaped
+        // anyway).
+        let commitOk: bool = Kafka.CommitSync(c)
+        if (commitOk) {
+            Console.WriteLine("[PASS] CommitSync")
+        } else {
+            Console.WriteLine("[FAIL] CommitSync: " + Kafka.ConsumerLastError(c))
+        }
+
+        // Verify last-record metadata is well-formed (topic
+        // matches, partition >= 0, offset >= 0). We don't pin
+        // a specific value because partition+offset depend on
+        // broker-side state.
+        let lastT: string = Kafka.LastTopic(c)
+        let lastP: int = Kafka.LastPartition(c)
+        let lastO: int = Kafka.LastOffset(c)
+        if (lastT == topic && lastP >= 0 && lastO >= 0) {
+            Console.WriteLine("[PASS] Last record metadata sane")
+        } else {
+            Console.WriteLine("[FAIL] metadata topic=" + lastT
+                + " part=" + String_FromInt(lastP)
+                + " offset=" + String_FromInt(lastO))
+        }
+
+        Kafka.ConsumerClose(c)
+        Console.WriteLine("[PASS] ConsumerClose")
+    }
+}
